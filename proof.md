@@ -1,0 +1,196 @@
+# Outward Particle Flux in the Outer Pellet Deposition Zone Under ELM Suppression
+
+**Problem:** `PC-3143` (`PC-003143`, *research_frontier*, `plasma` / `fusion-plasmas`)  
+**Posing source:** M. Yoshida et al., *Transport and confinement physics: Chapter 2 of the special issue: on the path to tokamak burning plasma operation*, *Nucl. Fusion* **65**(3), 033001 (2025), [`doi:10.1088/1741-4326/ad8ced`](https://doi.org/10.1088/1741-4326/ad8ced) (Section 2.4.3.3, pp. 15–16; Fig. 5, p. 14).  
+**Claim:** **Partial result** — `PC-3143` itself remains **open**.
+
+---
+
+## 1. Scope and Physical Transport Formulation
+
+We model the flux-surface-averaged electron continuity equation in SI units on normalized minor radius $\rho = r/a \in [0, 1]$ with shaped toroidal shell volume Jacobian $V'(\rho) = 4\pi^2 R a^2 \kappa \rho$ and surface area $S(\rho) = V'(\rho)/a$:
+
+$$\frac{\partial n_e}{\partial t} + \frac{1}{V'(\rho)}\frac{\partial}{\partial \rho}\!\Big(V'(\rho)\,\frac{\Gamma_e(\rho, t)}{a}\Big) = S_{\mathrm{ext}}(\rho, t), \qquad \Gamma_e(0, t) = 0, \qquad n_e(1, t) = n_{\mathrm{sep}}(t).$$
+
+Following Section 2.4.3.3 of Yoshida et al. (2025) (p. 16), the outward radial particle flux in the outer pellet deposition zone ($\partial n_e/\partial r < 0$, spanning the pedestal top and pedestal toward the separatrix; $r/a \gtrsim 0.82$ in ITER) is decomposed additively into neoclassical, microturbulence, and 3D-field (RMP) contributions:
+
+$$\Gamma_e(\rho, t) = \Gamma_{\mathrm{neo}} + \Gamma_{\mathrm{turb}}(\rho, t) + \Gamma_{\mathrm{RMP}}(\rho, t),$$
+
+with
+
+- **Neoclassical baseline:** $\Gamma_{\mathrm{neo}} = -D_{\mathrm{nc}}\,\partial_r n_e$ ($D_{\mathrm{nc}} \approx 0.0175$–$0.02\text{ m}^2/\text{s}$),
+- **Asymmetric critical-gradient TEM turbulence:**
+  $$D_{\mathrm{TEM}}(\rho, t) = D_{\mathrm{tem},0}\,f_t(\rho)\,\frac{1}{1 + c_\nu \nu_e^*(\rho,t)}\,\Phi_{\mathrm{drift}}(\operatorname{sgn}(R/L_n))\,\max\!\left(0,\; \left|\frac{R}{L_n}\right| - \left(\frac{R}{L_n}\right)_{\!\mathrm{crit}}\right)^{\!\gamma_s},$$
+  where $f_t(\rho) = \sqrt{2\epsilon/(1+\epsilon)}$ ($\epsilon = \rho a / R$), $R/L_n = -R\,\partial_r n_e / n_e$, $\Phi_{\mathrm{drift}}(+) = 1$ in the **outer zone** ($\partial n_e/\partial r < 0$, unfavorable drifts), and $\Phi_{\mathrm{drift}}(-) = \Phi_{\mathrm{in}} \ll 1$ in the **inner hollow zone** ($\partial n_e/\partial r > 0$, favorable drifts + collisional damping, Garzotti et al. 2014),
+- **Two-zone screened 3D RMP island transport** (Hu et al. 2019):
+  $$D_{\mathrm{RMP}}(\rho, t) = \frac{D_{\mathrm{top}}}{1 + \nu_e^*(\rho_{\mathrm{top}})/\nu_c}\,e^{-\frac{(\rho - \rho_{\mathrm{top}})^2}{2 w_{\mathrm{top}}^2}} + \frac{D_{\mathrm{foot}}}{1 + \nu_e^*(\rho_{\mathrm{foot}})/\nu_c}\,e^{-\frac{(\rho - \rho_{\mathrm{foot}})^2}{2 w_{\mathrm{foot}}^2}},$$
+  preserving resonant-field screening across the steep-gradient ETB between $\rho_{\mathrm{top}}$ and $\rho_{\mathrm{foot}}$.
+
+### Time-Resolved Particle-Balance Protocol
+
+Integrating the continuity equation over $[0, \rho]$ defines the exact interpretive flux estimator to compare against any model prediction $\Gamma_{\mathrm{mod}}(\rho, t)$:
+
+$$\Gamma_{\mathrm{bal}}(\rho, t) = \frac{1}{S(\rho)}\int_0^\rho \!\Big(S_{\mathrm{ext}}(r', t) - \frac{\partial n_e}{\partial t}(r', t)\Big) V'(r')\,dr'.$$
+
+Over a full pellet cycle $[t_0, t_0 + T_{\mathrm{cyc}}]$ in periodic steady state, exact storage cancellation gives the cycle-averaged flux balance:
+
+$$\langle \Gamma_e(\rho) \rangle_T = \frac{1}{S(\rho)}\int_0^\rho \langle S_{\mathrm{ext}}(r') \rangle_T\,V'(r')\,dr'.$$
+
+In `model.py`, this is discretized using flux-conservative finite volumes, Scharfetter–Gummel exponential face fitting, exact half-cell outer Dirichlet boundary distance $\Delta r/2$, implicit Backward-Euler (or Crank–Nicolson) time stepping, and Kahan-compensated cumulative summation. Instantaneous and cycle-integrated discrete residuals satisfy $\le 2.3 \times 10^{-13}$ (relative) on nonlinear ITER runs and $-2.151 \times 10^{-15}$ on linear Crank–Nicolson runs.
+
+---
+
+## 2. Certified Theorems on the Physical Continuity PDE
+
+All four results are checked programmatically by pure-stdlib `verify.py` (exact output in `check_output.txt`).
+
+### Theorem 1 — Exact Pellet-Cycle Balance and Stroboscopic Aliasing Identity
+
+For a periodic source pulse $S_p(t)$ of period $T_{\mathrm{cyc}}$ sampled at $M$ equally spaced phases $t_m = t_0 + m T_{\mathrm{cyc}}/M$ ($m = 0, \dots, M-1$), the discrete Poisson summation formula gives the exact stroboscopic cycle-average bias:
+
+$$\frac{1}{M}\sum_{m=0}^{M-1} \Gamma(\rho, t_m) - \langle \Gamma(\rho) \rangle_T = \sum_{k \in \mathbb{Z}\setminus\{0\}} \hat{\Gamma}_{kM}(\rho)\,e^{2\pi i k M t_0 / T_{\mathrm{cyc}}}.$$
+
+*Verification:* On the Gaussian pellet pulse $\exp(-(( \phi - 0.15)/0.04)^2)$ sampled at the 4 stroboscopic phases $\{0.24975, 0.49975, 0.74975, 0.99975\}$ of the archived `PC-3143` prototype, `mean_exact = 0.070898`, `mean_M4_stroboscopic = 0.000498`, `max_pulse_at_saved_frames = 0.001992`, so **`99.298%` of the pulse mean is missed**, and the truncated Poisson aliasing sum agrees to `1.626e-07`. On the full coupled ITER 15 MA simulation below, `M = 4` stroboscopic sampling underestimates $\langle \Gamma_{\mathrm{sep}} \rangle_T$ by **`-32.27%`**.
+
+### Theorem 2 — Convexity Excess and Pulsing Pedestal Penalty (TEM + RMP)
+
+Let the outward flux law be $\Gamma(g) = (D_0 + D_{\mathrm{RMP}})\,g + D_{\mathrm{stiff}}\,\phi(g)$ with $g = -\partial_r n_e$ (or $R/L_n$) and convex non-decreasing $\phi(g) = \max(0, g - g_c)^{\gamma_s}$ ($\gamma_s \ge 1$).
+
+1. **Fixed-gradient Jensen excess:** For any periodic trajectory $g(t)$,
+   $$\langle \Gamma(g(t)) \rangle_T - \Gamma(\langle g \rangle_T) = D_{\mathrm{stiff}}\big[\langle \phi(g) \rangle_T - \phi(\langle g \rangle_T)\big] \ge 0.$$
+   In particular, even when the cycle-averaged gradient is **subcritical** ($\langle g \rangle_T \le g_c$), a pulse spending fraction $\delta \in (0, 1)$ at $g_{\mathrm{hi}} > g_c$ and $1-\delta$ at $g_{\mathrm{lo}} \le g_c$ generates exact excess outward flux $\delta D_{\mathrm{stiff}}(g_{\mathrm{hi}} - g_c)^{\gamma_s} > 0$.
+2. **Closed-loop fixed-source corollary:** At periodic steady state with fixed cycle-averaged fueling rate $\Phi_{\mathrm{pel}}$, $\langle \Gamma_{\mathrm{sep}} \rangle_T = \Phi_{\mathrm{pel}}/S_{\mathrm{sep}}$ is locked by Theorem 1. Therefore, strict convexity forces a **lower cycle-averaged gradient and pedestal density** under pulsed shallow pellets than under continuous fueling of the same mean rate. For linear transport ($D_{\mathrm{stiff}} = 0$, i.e. baseline or RMP-only), pulsed and continuous steady states yield identical cycle-averaged density profiles.
+3. **Subcritical-mean / supercritical-transient synergy with RMPs:** Adding $D_{\mathrm{RMP}} > 0$ flattens the cycle-averaged pedestal gradient toward or below $g_c$, silencing TEM under continuous fueling while leaving transient pellet spikes strongly supercritical—amplifying the pulsed-vs-continuous pedestal penalty (Section 4).
+
+*Verification:* Subcritical test ($\langle g \rangle = 3.5 < g_c = 4.0$, $\delta = 0.10$, $g_{\mathrm{hi}} = 8.0$, $g_{\mathrm{lo}} = 3.0$, $D_0 = 0.25$, $D_{\mathrm{stiff}} = 0.35$, $\gamma_s = 1.5$): `mean_Gamma_pulsed = 1.155`, `Gamma_at_mean_g = 0.875`, exact excess `0.28`, lower-bound residual `5.551e-17`. Supercritical two-point gap (`g = 5, 9`): `0.312906`; supercritical pulse gap: `0.097435`. Setting $\gamma_s = 0.5$ violates supercritical convexity and is caught by tamper test `T1`.
+
+### Theorem 3 — Green's-Function Escape Probability With Spatially Varying $D, V$ and Screened RMP Zones
+
+For the linear steady-state advection–diffusion operator $\frac{1}{V'}\partial_\rho(V'(-D\partial_r n + V n)) = S_0 \delta(\rho - \rho_d)/(V'\,a)$ on $[\rho_{\mathrm{core}}, 1]$ with absorbing boundaries $n(\rho_{\mathrm{core}}) = n(1) = 0$, define the Peclet potential and weighted diffusive resistance:
+
+$$\Phi(\rho) = \int_\rho^1 \frac{V(u)\,a}{D(u)}\,du, \qquad w(u) = \frac{e^{\Phi(u)}}{V'(u)\,D(u)}.$$
+
+Then the fraction of particles deposited at $\rho_d$ that escape outward across the separatrix $\rho = 1$ (rather than fueling inward to $\rho_{\mathrm{core}}$) is exactly:
+
+$$P_{\mathrm{escape}}(\rho_d) = \frac{\int_{\rho_{\mathrm{core}}}^{\rho_d} w(u)\,du}{\int_{\rho_{\mathrm{core}}}^{1} w(u)\,du}.$$
+
+*Proof sketch:* On each side of $\rho_d$, the flux $J = V'(-D\partial_r n + V n)$ is constant; multiplying by the integrating factor $e^{-\Phi(\rho)}$ gives $-D e^{-\Phi}\partial_r(e^\Phi n) = J/V'$, hence $n(\rho_d) = J_{\mathrm{out}}\int_{\rho_d}^1 w\,du = -J_{\mathrm{in}}\int_{\rho_{\mathrm{core}}}^{\rho_d} w\,du$, with $J_{\mathrm{out}} - J_{\mathrm{in}} = S_0$. Solving for $J_{\mathrm{out}}/S_0$ yields the exact ratio above. $\square$
+
+*Corollary (RMP monotonicity for $V \ge 0$):* Increasing $D \to D + D_{\mathrm{RMP}}$ strictly **outside** $\rho_d$ leaves the numerator unchanged while strictly decreasing both $\Phi(u)$ (for $V \ge 0$) and $1/D(u)$ on $(\rho_d, 1)$, strictly decreasing the denominator and thus **strictly increasing $P_{\mathrm{escape}}(\rho_d)$** (lowering fueling efficiency $\eta_{\mathrm{fuel}} = 1 - P_{\mathrm{escape}}$).
+
+*Verification:* On ITER geometry ($R = 6.2\text{ m}$, $a = 2.0\text{ m}$, $\kappa = 1.75$, $\rho_{\mathrm{core}} = 0.60$, $\rho_d = 0.82$, $D_0 = 0.25\text{ m}^2/\text{s}$, $V_{\mathrm{edge}} = 0.15\text{ m/s}$, RMP island $D_{\mathrm{RMP}} = 2.0\text{ m}^2/\text{s}$ at $\rho = 0.95$, $w = 0.02$), analytic vs 200-cell Scharfetter–Gummel PDE agree to **`1.0e-05`**: `P_escape` rises from `0.654411` (no RMP; PDE `0.654412`) to `0.748053` (with RMP; PDE `0.748043`), `delta_P_escape_RMP = +0.093642`.
+
+### Theorem 4 — Discrete Stability, Positivity, and Numerical Convergence
+
+For the 1D advection–diffusion finite-volume operator with cell diffusion number $r = D\Delta t/\Delta x^2$ and upwind CFL $c = |V|\Delta t/\Delta x$:
+
+- **Explicit forward Euler** preserves positivity (discrete M-matrix) iff $2r + c \le 1$. For the archived `PC-3143` `solve.cpp` bounds ($D \le 0.12174$, $V \le 0.03$, $\Delta t = 0.0004$), `N = 64` gives `2r + c = 0.39969 <= 1` (safe), whereas halving $\Delta x$ to **`N = 128` at fixed $\Delta t$ gives `2r + c = 1.59721 > 1` (unstable)**.
+- **Scharfetter–Gummel + Backward Euler** yields a strictly diagonally dominant M-matrix for all $\Delta t > 0$ and all cell Peclet numbers $\mathrm{Pe} = V\Delta x/D$, guaranteeing unconditional stability and positivity.
+- **Exact steady-state convergence** ($D = 0.034$, $v_0 = 0.03$, $f_R = 0.2$, static Gaussian source matching the cycle-averaged pellet source):
+  - First-order upwind + half-cell ghost-cell Robin BC (`solve.cpp`): `L2(N=64) = 7.6335e-03`, order **`0.995`**.
+  - Scharfetter–Gummel + exact half-cell Dirichlet BC (`model.py`): `L2(N=64) = 5.9363e-05`, order **`2.001`** (**`128.6×` lower error** at the same `N = 64`).
+- **Temporal convergence** (`N = 64`, `T = 1.6`): BE order **`1.000`**, Crank–Nicolson order **`2.017`** with Kahan-compensated mass balance **`-2.151e-15`**.
+
+---
+
+## 3. Experimental Validations (Bundled Primary-Source Data)
+
+### 3.1 MAST `#24743` Post-Pellet Asymmetric Relaxation (Zero Free Parameters)
+
+Data extracted with **zero pixel digitization error** from the `arXiv:1403.6005` IDL vector figures (`fig2ter.epsi`, 624 Thomson-scattering markers; `integrals_ter.epsi`, 8 core-integral points) and Table 1 of Garzotti et al. (*Plasma Phys. Control. Fusion* **56**, 035004, 2014; cited as `[85]` in Yoshida et al. 2025). Table 1 shows the exact sign reversal of $R/L_{n_e}$ across the ablation peak: inner surface $\sqrt{\psi_N} = 0.69$: `1.47 → -7.47 → -3.93` (TEM stabilized by favorable drifts + collisions); outer surface $\sqrt{\psi_N} = 0.85$: `1.06 → 4.75 → 3.31` (TEM driven unstable by steepened negative gradient).
+
+Initializing at `t_0 + t_abl = 317.8 ms` (`binned_peak = 9.639e19 m^-3`, note ~10% offset vs Table 1 smoothed TRANSP-mapped `8.51e19 m^-3`) and evolving `6.0 ms` to `323.8 ms` (`binned_peak = 7.775e19 m^-3`) with **zero fitted parameters** (diffusivities taken directly from Garzotti et al. 2014 text):
+
+| Model | `RMSE_all` ($10^{19}\text{ m}^{-3}$) | `RMSE_outer` ($0.77\text{–}0.96$) | `RMSE_inner` ($0.55\text{–}0.77$) | Core gain $317.8\text{–}323.8\text{ ms}$ ($10^{19}$) | Core fuel frac (%) | Edge loss ($10^{19}$) | Rel. balance err |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Static (`t_0 + t_abl`) | 0.965 | 1.271 | 0.497 | — | — | — | — |
+| Neoclassical ($D = 0.0175\text{ m}^2/\text{s}$) | 0.833 | 1.080 | 0.470 | 0.239 | 0.79 | -0.028 | `1.37e-15` |
+| Symmetric ($D = 1.5\text{ m}^2/\text{s}$, Valovič 2013) | 0.938 | 1.093 | 0.751 | 2.765 | 14.08 | 5.546 | `-2.55e-15` |
+| **Asymmetric TEM ($D_{\mathrm{out}} = 2.0$, $D_{\mathrm{in}} = 0.0175\text{ m}^2/\text{s}$)** | **0.801** | **0.995** | 0.542 | 0.160 | 0.37 | 7.626 | `-8.60e-16` |
+
+*Honest caveats:* (1) An ELM burst occurred during `316–321 ms` in MAST `#24743`, so the observed core gain (`0.887e19` from `integrals_ter.epsi` over `317.8–323.8 ms`; `1.517e19` over `315.0–322.0 ms` vs paper text `1.45e19`, `6.5%` core fueling fraction) reflects combined microturbulence and ELM transport. (2) Pure asymmetric TEM (`D_in = 0.0175`) beats symmetric diffusion on overall and outer-zone RMSE (and avoids the symmetric model's `14.08%` core over-fueling), yet underpredicts the observed core gain (`0.37%` vs `6.5%`), confirming residual inner-zone transport beyond neoclassical.
+
+### 3.2 DIII-D ISS $n=2$ RMP Density Pump-Out Scan (1 Fitted Parameter + LOSO CV)
+
+Data from Hu et al. (*Phys. Plasmas* **26**, 120702, 2019, `arXiv:1910.13959`), tick-calibrated from 300-dpi rendering of Fig. 5a (major x-tick calibration residual `<= 0.0135e19 m^-3`, y-tick residual `<= 0.0368%`, visually verified via crosshair overlay). Holding `D_perp = 1.0 m^2/s` fixed from TRANSP/Porter, island locations fixed at `psi_N = 0.93` (`q=8/2`) and `0.99` (`q=11/2`), width `0.010`, and `f_sep = 0.28` (Fig. 4), we fit **one** scalar amplitude $D_{\mathrm{foot},0} = 1.1537\text{ m}^2/\text{s}$ under pure semi-collisional $1/\nu_e^*$ scaling $D_{\mathrm{RMP}} \propto 2.8 / n_{e,q=4}$ (with $D_{\mathrm{top}} = 0.25\,D_{\mathrm{foot}}$):
+
+| Shot | $n_{e,q=4}$ ($10^{19}\text{ m}^{-3}$) | Exp $-\Delta n_e/n_e$ (%) | TM1 (%) | Model in-sample (%) | Model LOSO (%) | $D_{\mathrm{foot,eff}}$ ($\text{m}^2/\text{s}$) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `158115` (ELM-suppressed) | 2.802 | `16.94 ± 1.93` | 14.69 | 16.48 | 16.26 | 1.153 |
+| `159327` | 3.300 | `15.24 ± 1.80` | 13.09 | 14.86 | 14.70 | 0.979 |
+| `159326` | 3.810 | `13.49 ± 1.52` | 11.74 | 13.51 | 13.52 | 0.848 |
+| `161202` | 7.410 | `7.04 ± 1.98` | 6.35 | 8.30 | 8.49 | 0.436 |
+
+- In-sample RMSE = **`0.70%`**, leave-one-shot-out (LOSO) CV RMSE = **`0.85%`** (every shot within `1 sigma` of measurement error).
+- For fair comparison, TM1 two-fluid MHD achieves `1.82%` RMSE against experiment with **zero** fitted parameters.
+- *Caveat:* These DIII-D discharges are **no-pellet** RMP baselines isolating the 3D-field pump-out channel independently of transient pellet steepening.
+
+---
+
+## 4. ITER 15 MA / 5.3 T / `Q=10` Outer Deposition Zone Prediction
+
+Using the tick-calibrated pre- and post-pellet (`90 mm^3`) density profiles from Yoshida et al. (2025) Fig. 5 (p. 14; reproduced from Polevoi et al., `[83]`), we evolve the coupled SI continuity PDE (`N = 64`, $R = 6.2\text{ m}$, $a = 2.0\text{ m}$, $\kappa = 1.75$, `n_sep = 4.6e19 m^-3`, `5.704e21` particles per pulse, $f_{\mathrm{pel}} = 2.0\text{ Hz}$, $\sigma_t = 12\text{ ms}$) for **20 full cycles** (`10.0 s`) to periodic steady state (`out_over_pel_cyc = 1.004–1.013`), comparing **pulsed shallow pellets** vs **continuous fueling** at the exact same mean throughput:
+
+| Case | Mode | $n_{\mathrm{ped}}(\rho=0.90)$ ($10^{19}$) | $n_{\mathrm{core}}$ ($10^{19}$) | $\langle\Gamma_{\mathrm{sep}}\rangle_T$ ($10^{20}\text{ m}^{-2}\text{s}^{-1}$) | Peak / Min $\Gamma_{\mathrm{sep}}$ ($10^{20}$) | `M=4` alias bias (%) | Pulsing $\Delta n_{\mathrm{ped}}$ (%) | Pulsing $\Delta n_{\mathrm{core}}$ (%) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline_D0` | pulsed / cont | 5.5822 / 5.5816 | 6.3049 / 6.3007 | 0.1348 / 0.1348 | 0.2540 / 0.0725 | -3.62 | +0.011 | +0.067 |
+| `TEM_only` | pulsed / cont | 5.2203 / 5.2341 | 5.8095 / 5.8688 | 0.1341 / 0.1337 | 0.8435 / 0.0486 | +11.96 | **-0.264** | **-1.010** |
+| `RMP_only` | pulsed / cont | 4.9622 / 4.9622 | 5.6542 / 5.6525 | 0.1344 / 0.1343 | 0.4728 / 0.0461 | -17.37 | 0.000 | +0.030 |
+| **`coupled_TEM_plus_RMP`** | pulsed / cont | **4.8896 / 4.9607** | **5.4530 / 5.5898** | 0.1340 / 0.1339 | **0.7904 / 0.0366** | **-32.27** | **-1.433** | **-2.447** |
+
+Key quantitative findings (directly answering `PC-3143`):
+
+1. **Linear equivalence (Theorem 1):** Both `baseline_D0` and `RMP_only` give indistinguishable cycle-averaged pedestal densities under pulsed vs continuous fueling (`+0.011%`, `0.000%`).
+2. **Subcritical-mean / supercritical-transient synergy (Theorem 2):** Under `RMP_only` continuous fueling, $n_{\mathrm{ped}} = 4.9622$; turning on TEM under continuous fueling changes it by only `-0.0015` (`4.9607` — TEM is nearly dormant!). Yet under **pulsed shallow pellets**, coupled `TEM + RMP` drops $n_{\mathrm{ped}}$ by **`-1.433%`** (`-2.447%` on axis) — a **5.4× amplification** over `TEM_only` (`-0.264%`) — because each pellet spike drives $R/L_n$ strongly above threshold across the outer zone!
+3. **Dynamic range & sampling requirement:** Under coupled `TEM + RMP`, $\Gamma_{\mathrm{sep}}(t)$ swings by **`21.6×`** across the pellet cycle (`0.0366` to `0.7904 × 10^20 m^-2 s^-1`), and naive 4-phase stroboscopic sampling (`M = 4`) biases the cycle average by **`-32.27%`**. Accurate experimental comparison with time-resolved particle balance therefore requires resolving the ablation transient (`dt << sigma_t`).
+4. **Conservation:** Relative cycle balance `<= 1.662e-13` and max instantaneous integral-balance residual at $\rho = 0.93$ `<= 2.293e-13` across all cases.
+
+*Model note:* These ITER runs isolate pure pellet fueling (`S_gas = S_NBI = 0`) with illustrative `D_0 = 0.25 m^2/s`, `D_tem0 = 0.35`, `RLn_crit = 4.0`, `D_top = 0.5`, `D_foot = 2.0 m^2/s`; they quantify the dynamical mechanism and scaling laws rather than claiming a calibrated full-device ITER prediction (cf. Valovič et al. 2018 empirical AUG pump-out refueling scaling $\Phi_{\mathrm{pel}} \sim 0.07\,P_{\mathrm{aux}}/T_{i,\mathrm{ped}}$, cited as Eq. (4) in Yoshida et al. 2025).
+
+---
+
+## 5. Forensic Audit of the Archived `PC-3143` `fam18` Prototype (`solve.cpp`)
+
+**Lineage disclosure:** The archived prototype `solve.cpp` (6,004 B, SHA-256 `eb9117c3be7b989bfe373b042ef57ac9814f60a81a3755320133a23330f0ece7`) belongs to the shared `fam18` `edge()` family: `r.pc == 3143` (`pellet`, audited here), `r.pc == 3144` (`trace`, sibling submission `#7446`), and `else` (`PC-3149`, accepted physical revision `#5243`). Raw 226.76 MB shards (`results_0.json`–`results_3.json`, 4,096 realizations = 8 cases × 512 reps) are not redistributed; SHA-256 hashes and exact per-case statistics are in [`data/surrogate_audit_pc3143.json`](data/surrogate_audit_pc3143.json).
+
+Concrete defects/limitations identified:
+
+1. **Systematic positive mass-balance bias (`+2.314e-13` to `+2.319e-13`, 0 negative in 4,096/4,096 runs):** Diagnosed by C++ IEEE-754 double vs Kahan vs `long double` ablation on case 0 rep 0: uncompensated `src += dt*s*dx` loses `+2.318e-13` over `2.048e6` cell-step updates (minus `+6.0e-15` in `sink`). Kahan summation on the identical trajectory lowers the residual to `-1.11e-16` (`~2,000×` reduction).
+2. **Stroboscopic `M = 4` frame aliasing:** `n = 32000`, period `4000`, frame stride `1000` saves only phases `{0.24975, 0.49975, 0.74975, 0.99975}`, missing `99.298%` of the pulse mean centered at `phase = 0.15` (`width = 0.04`) and biasing face-64 frame averages vs `meanFlux[64]` by `+1.106%` to `+6.763%` across cases 0–7.
+3. **Half-cell shifted ghost-cell BC + first-order upwind:** `right = 0.2` at `i = N` places the Dirichlet value at `x = 1 + dx/2` (effective Robin BC $f(1) + \frac{\Delta x}{2}f'(1) = 0.2$, ignored by upwind `V>=0 ? left : right`), causing `128.6×` larger `L2` error than Scharfetter–Gummel exact Dirichlet at `N = 64` (Theorem 4).
+4. **Explicit Euler grid-refinement instability:** Safe at `N = 64` (`2r + c <= 0.39969`, realized `<= 0.1362`, `0/4096` negative-density runs), but unstable at `N = 128` with fixed `dt = 0.0004` (`2r + c = 1.59721 > 1`).
+5. **Discrete OU innovation rounding:** `fluct = 0.99*fluct + 0.141067*G()` truncates $\sqrt{1 - 0.99^2} = 0.1410673598$, giving a stationary variance deficit of `5.101e-06` and spatially uniform fluctuations across all 64 faces.
+6. **Unassigned face-0 outputs & dead variables:** Loop `for (int i = 1; i <= N; i++)` leaves `Dlast[0] = Vlast[0] = meanFlux[0] = 0.0` in `4,096/4,096` runs; `sum` and `torque` are unused; `r.small` runs only `n = 1000` (one quarter pellet cycle).
+7. **Common random numbers (CRN) coupling:** `rng(1000003ULL*n + r)` omits `c`, so `amp` is identical across all 8 cases for a given `rep` (mean `1.014911`, std `0.177232`, $+1.95\sigma$ vs $\mathbb{E}[\mathrm{amp}] = 1.0$).
+8. **Net pedestal pump-out at `b = 1`:** Dimensionless coefficients are uncalibrated, gradient stiffness caps at `min(2, ...)`, and cases `c = 5, 6, 7` (`b = 1, a >= 1`) yield `sink/src = 1.0293–1.0624 > 1`, draining the pre-pellet pedestal over 8 pellet cycles.
+
+---
+
+## 6. Open Limitations
+
+- No full-$f$ global electromagnetic gyrokinetic turbulence simulations (required to capture $\sim 10\rho_i$ pellet-cloud correlation lengths, Garzotti et al. 2014).
+- No dynamic 3D MHD plasma response coupled self-consistently to pellet ablation/plasmoid drift or transient ELM triggering (Valovič et al. 2020).
+- MAST `#24743` contains an ELM burst during `316–321 ms`, DIII-D Hu et al. (2019) shots are no-pellet RMP baselines, and ITER Fig. 5 profiles are from Polevoi et al. modeling rather than reactor measurements; a single discharge dataset combining high-resolution post-pellet profiles with sustained RMP ELM suppression remains needed.
+
+---
+
+## 7. References (All 15 DOIs Verified via Crossref API)
+
+**Primary sources opened in full text/figures:**
+1. M. Yoshida et al., *Nucl. Fusion* **65**, 033001 (2025), [`doi:10.1088/1741-4326/ad8ced`](https://doi.org/10.1088/1741-4326/ad8ced) (Sec. 2.4.3.3, pp. 15–16; Fig. 5, p. 14).
+2. L. Garzotti et al., *Plasma Phys. Control. Fusion* **56**, 035004 (2014), [`doi:10.1088/0741-3335/56/3/035004`](https://doi.org/10.1088/0741-3335/56/3/035004), [`arXiv:1403.6005`](https://arxiv.org/abs/1403.6005) (LaTeX Table 1; `fig2ter.epsi`, `integrals_ter.epsi`).
+3. Q. M. Hu et al., *Phys. Plasmas* **26**, 120702 (2019), [`doi:10.1063/1.5134767`](https://doi.org/10.1063/1.5134767), [`arXiv:1910.13959`](https://arxiv.org/abs/1910.13959) (Figs. 4–5a).
+
+**Additional context citations (metadata verified via Crossref; abstracts/citations read via refs 1–3):**
+4. Q. M. Hu et al., *Phys. Rev. Lett.* **125**, 045001 (2020), [`doi:10.1103/PhysRevLett.125.045001`](https://doi.org/10.1103/PhysRevLett.125.045001), [`arXiv:1912.06555`](https://arxiv.org/abs/1912.06555).
+5. M. Valovič et al., *Plasma Phys. Control. Fusion* **60**, 085013 (2018), [`doi:10.1088/1361-6587/aacac3`](https://doi.org/10.1088/1361-6587/aacac3).
+6. M. Valovič et al., *Nucl. Fusion* **60**, 054006 (2020), [`doi:10.1088/1741-4326/ab826b`](https://doi.org/10.1088/1741-4326/ab826b).
+7. M. Valovič et al., *Nucl. Fusion* **55**, 013011 (2015), [`doi:10.1088/0029-5515/55/1/013011`](https://doi.org/10.1088/0029-5515/55/1/013011).
+8. M. Valovič et al., *Plasma Phys. Control. Fusion* **55**, 025009 (2013), [`doi:10.1088/0741-3335/55/2/025009`](https://doi.org/10.1088/0741-3335/55/2/025009).
+9. M. Valovič et al., *Nucl. Fusion* **48**, 075006 (2008), [`doi:10.1088/0029-5515/48/7/075006`](https://doi.org/10.1088/0029-5515/48/7/075006).
+10. C. Angioni, P. T. Lang, and P. Manas, *Nucl. Fusion* **57**, 116053 (2017), [`doi:10.1088/1741-4326/aa8006`](https://doi.org/10.1088/1741-4326/aa8006).
+11. A. Polevoi et al., *Nucl. Fusion* **57**, 022014 (2017), [`doi:10.1088/0029-5515/57/2/022014`](https://doi.org/10.1088/0029-5515/57/2/022014).
+12. L. Garzotti et al., *Nucl. Fusion* **52**, 013002 (2012), [`doi:10.1088/0029-5515/52/1/013002`](https://doi.org/10.1088/0029-5515/52/1/013002).
+13. T. E. Evans et al., *Nucl. Fusion* **48**, 024002 (2008), [`doi:10.1088/0029-5515/48/2/024002`](https://doi.org/10.1088/0029-5515/48/2/024002).
+14. T. E. Evans et al., *Phys. Rev. Lett.* **92**, 235003 (2004), [`doi:10.1103/PhysRevLett.92.235003`](https://doi.org/10.1103/PhysRevLett.92.235003).
+15. M. E. Fenstermacher et al., *Nucl. Fusion* **65**, 053001 (2025), [`doi:10.1088/1741-4326/adb1f3`](https://doi.org/10.1088/1741-4326/adb1f3).

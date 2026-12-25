@@ -1,0 +1,111 @@
+{
+  "source": "Hu et al. (2019), Phys. Plasmas 26, 120702, doi:10.1063/1.5134767, arXiv:1910.13959",
+  "extraction": "Discharge parameters transcribed from paper text; Fig. 5a points tick-calibrated from 300-dpi Ghostscript rasterization of arXiv:1910.13959 p. 4 with programmatically located major ticks and visually verified overlay.",
+  "caveat": "DIII-D ITER-similar-shape n=2 RMP baseline without pellet injection; isolates the 3D-field-induced pedestal pump-out transport channel separately from transient pellet steepening. Per Fig. 5d and text, #158115 is ELM-suppressed while #159327, #159326, and #161202 are not ELM-suppressed.",
+  "parameters_iss": {
+    "BT_T": -1.94,
+    "Ip_MA": 1.37,
+    "q95": 4.1,
+    "beta_N": 2.0,
+    "Te_ped_keV": 1.0,
+    "Z_eff": 2.5,
+    "delta": 0.55,
+    "nu_star_top_range": [
+      0.1,
+      0.5
+    ],
+    "nu_star_foot_range": [
+      0.2,
+      2.0
+    ],
+    "D_perp_m2_s": 1.0,
+    "RMP_n": 2,
+    "q8_2_psiN": 0.93,
+    "q11_2_psiN": 0.99,
+    "screening_zone_psiN": [
+      0.94,
+      0.98
+    ],
+    "island_width_psiN": [
+      0.01,
+      0.02
+    ],
+    "ne_ped_suppression_threshold_1e19_m3": 2.5
+  },
+  "fig5a_pumpout_vs_ne_q4": [
+    {
+      "shot": "158115",
+      "elm_suppressed": true,
+      "ne_q4_1e19_m3": 2.802,
+      "ne_q4_err_1e19_m3": 0.206,
+      "pumpout_exp_pct": 16.94,
+      "pumpout_exp_err_pct": 1.93,
+      "ne_q4_tm1_1e19_m3": 2.787,
+      "pumpout_tm1_pct": 14.69
+    },
+    {
+      "shot": "159327",
+      "elm_suppressed": false,
+      "ne_q4_1e19_m3": 3.3,
+      "ne_q4_err_1e19_m3": 0.271,
+      "pumpout_exp_pct": 15.24,
+      "pumpout_exp_err_pct": 1.8,
+      "ne_q4_tm1_1e19_m3": 3.285,
+      "pumpout_tm1_pct": 13.09
+    },
+    {
+      "shot": "159326",
+      "elm_suppressed": false,
+      "ne_q4_1e19_m3": 3.81,
+      "ne_q4_err_1e19_m3": 0.293,
+      "pumpout_exp_pct": 13.49,
+      "pumpout_exp_err_pct": 1.52,
+      "ne_q4_tm1_1e19_m3": 3.762,
+      "pumpout_tm1_pct": 11.74
+    },
+    {
+      "shot": "161202",
+      "elm_suppressed": false,
+      "ne_q4_1e19_m3": 7.41,
+      "ne_q4_err_1e19_m3": 0.369,
+      "pumpout_exp_pct": 7.04,
+      "pumpout_exp_err_pct": 1.98,
+      "ne_q4_tm1_1e19_m3": 7.398,
+      "pumpout_tm1_pct": 6.35
+    }
+  ],
+  "calibration": {
+    "x_ticks_px": [
+      432.0,
+      478.0,
+      524.0,
+      571.0,
+      617.0,
+      662.0
+    ],
+    "x_ticks_val": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "x_max_resid_1e19": 0.0135,
+    "y_ticks_px": [
+      1598.0,
+      1652.0,
+      1706.0,
+      1761.0,
+      1815.0
+    ],
+    "y_ticks_val": [
+      20,
+      15,
+      10,
+      5,
+      0
+    ],
+    "y_max_resid_pct": 0.0368
+  }
+}
