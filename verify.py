@@ -3,16 +3,19 @@
 
 Verifies:
   1. Theorem 1: exact discrete integral particle balance & stroboscopic M=4 aliasing identity.
-  2. Theorem 2: Jensen convexity excess for critical-gradient TEM flux law + closed-loop
-     pulsed-vs-continuous pedestal penalty amplification under coupled TEM+RMP.
+  2. Theorem 2: Jensen convexity excess for critical-gradient TEM flux law (without
+     claiming universal RMP amplification of the pulsing penalty).
   3. Theorem 3: Green's-function hitting-probability escape formula P_escape(rho_d) with
-     spatially varying D(rho), V(rho) and localized RMP island degradation monotonicity.
+     spatially varying D(rho), V(rho), corrected RMP monotonicity corollary (V = 0 or
+     V * V' nondecreasing outside rho_d), and explicit non-monotonic V >= 0 counterexample.
   4. Theorem 4: M-matrix positivity/stability, exact analytical steady-state convergence
      (ghost-BC upwind O(dx) vs exact-Dirichlet Scharfetter-Gummel O(dx^2), Euler vs BE vs CN),
      exact OU innovation variance check, Kahan balance fix, and archived PC-3143 shard summary.
-  5. Experimental validations (MAST #24743 Garzotti 2014, DIII-D n=2 RMP Hu 2019) and
-     ITER 15 MA / 5.3 T / Q=10 periodic-steady-state prediction (Polevoi 2018 / Yoshida 2025 Fig. 5).
-  6. Self-contained tamper test suite (--tamper) with 8 adversarial checks.
+  5. Experimental validations (MAST #24743 Garzotti 2014 converged nonlinear solve, DIII-D
+     n=2 RMP Hu 2019 exact linear solve) and ITER 15 MA / 5.3 T / Q=10 periodic-steady-state
+     prediction (converged analytic tridiagonal Newton, tol=1e-12, plus grid/time-step
+     refinement verification against data/iter_convergence_pc3143.json).
+  6. Self-contained tamper test suite (--tamper) with 12 adversarial checks.
 """
 
 import json
@@ -131,14 +134,40 @@ def check_theorem2_convexity(gamma_s=1.5):
 
 def check_theorem3_greens(D_rmp_add=2.0):
     # Cylindrical tokamak resistance formula for P_escape(rho_d) between rho_core=0.60 and rho_sep=1.00
-    # with V(rho) = V_edge * rho and localized RMP island at rho=0.95 (outside rho_d=0.82!)
+    # with V(rho) = V_edge * rho (so V * V' ~ rho^2 is strictly increasing outside rho_d)
+    # and localized RMP island at rho=0.95 (outside rho_d=0.82).
     R_m, a_m, kappa = 6.2, 2.0, 1.75
     rho_core, rho_d, rho_sep = 0.60, 0.82, 1.00
     V_edge = 0.15  # m/s outward pinch
+
     def D_fn(rho, rmp):
         return 0.25 + rmp * math.exp(-0.5 * ((rho - 0.95) / 0.02) ** 2)
+
     def V_fn(rho):
         return V_edge * rho
+
+    def P_esc_analytic_trap(D_callable, V_callable, r_src, m=4000):
+        # Composite trapezoidal rule on uniform grid refined across [rho_core, rho_sep]
+        # with exact node splitting at r_src.
+        def trap_seg(a, b, n_seg):
+            h = (b - a) / n_seg
+            us = [a + i * h for i in range(n_seg + 1)]
+            return us, h
+
+        u1, h1 = trap_seg(rho_core, r_src, m // 2)
+        u2, h2 = trap_seg(r_src, rho_sep, m // 2)
+        us = u1 + u2[1:]
+        hs = [h1] * (len(u1) - 1) + [h2] * (len(u2) - 1)
+        vd = [V_callable(u) * a_m / D_callable(u) for u in us]
+        phi = [0.0] * len(us)
+        for i in range(len(us) - 2, -1, -1):
+            phi[i] = phi[i + 1] + 0.5 * hs[i] * (vd[i] + vd[i + 1])
+        w = [math.exp(phi[i]) / (4.0 * (math.pi ** 2) * R_m * a_m * kappa * us[i] * D_callable(us[i])) for i in range(len(us))]
+        idx_s = len(u1) - 1
+        num = sum(0.5 * hs[i] * (w[i] + w[i + 1]) for i in range(idx_s))
+        den = num + sum(0.5 * hs[i] * (w[i] + w[i + 1]) for i in range(idx_s, len(hs)))
+        return num / den
+
     def P_esc_analytic(rmp, r_src):
         def phi(u):
             # int_u^1 (V/D) a drho
@@ -150,13 +179,12 @@ def check_theorem3_greens(D_rmp_add=2.0):
         den = simpson(wt, rho_core, rho_sep, 240)
         return num / den
 
-    def P_esc_pde(rmp):
+    def P_esc_pde(D_callable, V_callable, N=200):
         # Solve exact Dirichlet BVP n(rho_core)=0, n(rho_sep)=0 with point source at rho_d;
         # escape fraction = outward flux at rho_sep / source!
-        grid = model.build_grid(200, R_m, a_m, kappa, rho_min=rho_core)
-        N = grid["N"]
-        Df = [D_fn(r, rmp) for r in grid["rho_f"]]
-        Vf = [V_fn(r) for r in grid["rho_f"]]
+        grid = model.build_grid(N, R_m, a_m, kappa, rho_min=rho_core)
+        Df = [D_callable(r) for r in grid["rho_f"]]
+        Vf = [V_callable(r) for r in grid["rho_f"]]
         lo, di, up, rb, fc = model.assemble_step(grid, Df, Vf, 0.0, sg=True)
         # Replace inner face 0 BC with Dirichlet n(rho_core) = 0 (half-cell distance dr/2)
         h0 = 0.5 * grid["dr_m"]
@@ -173,20 +201,61 @@ def check_theorem3_greens(D_rmp_add=2.0):
         g_sep = cL * n[N - 1]
         return g_sep * grid["S_f"][N] / 1.0e20, r_src
 
-    p0_p, r_src = P_esc_pde(0.0)
-    p1_p, _ = P_esc_pde(D_rmp_add)
+    p0_p, r_src = P_esc_pde(lambda r: D_fn(r, 0.0), V_fn, N=200)
+    p1_p, _ = P_esc_pde(lambda r: D_fn(r, D_rmp_add), V_fn, N=200)
     p0_a, p1_a = P_esc_analytic(0.0, r_src), P_esc_analytic(D_rmp_add, r_src)
     assert p1_a > p0_a, f"RMP monotonicity violated: {p1_a} <= {p0_a}"
     err0 = abs(p0_a - p0_p)
     err1 = abs(p1_a - p1_p)
     assert max(err0, err1) < 2.0e-5, f"Green formula vs PDE mismatch: {err0}, {err1}"
+
+    # Verify sufficient corollary regimes at exact rho_d = 0.82 (V=0, V=const, V*V' nondecreasing step)
+    suff_checks = {}
+    for label, vfn in [
+        ("V_zero", lambda r: 0.0),
+        ("V_const_0.15", lambda r: 0.15),
+        ("V_step_0_to_0.15_at_0.90", lambda r: 0.15 if r >= 0.90 else 0.0),
+    ]:
+        s0 = P_esc_analytic_trap(lambda r: D_fn(r, 0.0), vfn, rho_d, m=2000)
+        s1 = P_esc_analytic_trap(lambda r: D_fn(r, D_rmp_add if r > rho_d else 0.0), vfn, rho_d, m=2000)
+        assert s1 > s0, f"Sufficient corollary failed for {label}: {s1} <= {s0}"
+        suff_checks[label] = {"P_no_RMP": round(s0, 6), "P_with_RMP": round(s1, 6), "delta": round(s1 - s0, 6)}
+
+    # Explicit counterexample showing V >= 0 alone is INSUFFICIENT for RMP monotonicity:
+    # g = exp(-((rho - 0.87)/0.01)^2 / 2), V = 5g m/s, D_RMP = 2g m^2/s for rho > rho_d.
+    def g_ce(rho):
+        return math.exp(-0.5 * ((rho - 0.87) / 0.01) ** 2)
+
+    ce_V = lambda r: 5.0 * g_ce(r)
+    ce_D0 = lambda r: 0.25
+    ce_D1 = lambda r: 0.25 + (2.0 * g_ce(r) if r > rho_d else 0.0)
+    ce0_a = P_esc_analytic_trap(ce_D0, ce_V, rho_d, m=4000)
+    ce1_a = P_esc_analytic_trap(ce_D1, ce_V, rho_d, m=4000)
+    ce0_p, r_src_ce = P_esc_pde(ce_D0, ce_V, N=400)
+    ce1_p, _ = P_esc_pde(ce_D1, ce_V, N=400)
+    ce0_a_pde = P_esc_analytic_trap(ce_D0, ce_V, r_src_ce, m=4000)
+    ce1_a_pde = P_esc_analytic_trap(ce_D1, ce_V, r_src_ce, m=4000)
+    assert ce1_a < ce0_a, f"Expected counterexample decrease, got {ce0_a} -> {ce1_a}"
+    assert max(abs(ce0_a_pde - ce0_p), abs(ce1_a_pde - ce1_p)) < 2.0e-3
+
     return {
+        "corollary_condition": "V = 0, or V >= 0 with V * V' nondecreasing on [rho_d, 1]",
         "P_escape_no_RMP_analytic": round(p0_a, 6),
         "P_escape_no_RMP_pde": round(p0_p, 6),
         "P_escape_with_RMP_analytic": round(p1_a, 6),
         "P_escape_with_RMP_pde": round(p1_p, 6),
         "delta_P_escape_RMP": round(p1_a - p0_a, 6),
         "analytic_vs_pde_max_err": round(max(err0, err1), 6),
+        "sufficient_regime_checks": suff_checks,
+        "nonmonotonic_V_counterexample": {
+            "P_escape_no_RMP_analytic": round(ce0_a, 6),
+            "P_escape_with_RMP_analytic": round(ce1_a, 6),
+            "delta_P_escape": round(ce1_a - ce0_a, 6),
+            "P_escape_no_RMP_pde400": round(ce0_p, 6),
+            "P_escape_with_RMP_pde400": round(ce1_p, 6),
+            "pde400_r_src": round(r_src_ce, 5),
+            "analytic_vs_pde400_max_err_at_r_src": round(max(abs(ce0_a_pde - ce0_p), abs(ce1_a_pde - ce1_p)), 6),
+        },
     }
 
 
@@ -305,21 +374,62 @@ def run_all(data_dir):
     t4 = check_theorem4_numerics(data_dir)
     mast = model.run_mast_validation(data_dir)
     diiid = model.run_diiid_rmp_validation(data_dir)
-    it = model.run_iter_prediction(data_dir)
+    it = model.run_iter_prediction(data_dir, N=64, steps=100, n_cycles=60, tol=1.0e-12)
+    pic3 = model.run_iter_picard3_audit(data_dir)
+    with open(os.path.join(data_dir, "iter_convergence_pc3143.json")) as f:
+        iconv = json.load(f)
 
-    # Sanity assertions on physical validations & ITER prediction
+    # Sanity assertions on physical validations & converged ITER prediction
     m_map = {r["model"]: r for r in mast["models"]}
     assert m_map["asymmetric_TEM_2.0_Garzotti2014"]["rmse_all_1e19"] < m_map["symmetric_1.5_Valovic2013"]["rmse_all_1e19"]
     assert m_map["asymmetric_TEM_2.0_Garzotti2014"]["rmse_outer_1e19"] < m_map["no_evolution_t0_tabl"]["rmse_outer_1e19"]
+    assert m_map["asymmetric_TEM_2.0_Garzotti2014"]["nonconverged_steps"] == 0
+    assert m_map["asymmetric_TEM_2.0_Garzotti2014"]["max_pic_rel"] < 1.0e-10
     assert diiid["rmse_in_sample_pct"] < 1.0
     assert diiid["rmse_loso_cv_pct"] < 1.2
+
     it_map = {r["case"]: r for r in it["cases"]}
-    assert abs(it_map["baseline_D0"]["pulsing_nped_penalty_pct"]) < 0.05
-    assert abs(it_map["RMP_only"]["pulsing_nped_penalty_pct"]) < 0.05
-    assert it_map["TEM_only"]["pulsing_nped_penalty_pct"] < -0.1
-    assert it_map["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"] < it_map["TEM_only"]["pulsing_nped_penalty_pct"]
+    assert all(r["pulsed"]["nonconverged_steps"] == 0 and r["continuous"]["nonconverged_steps"] == 0 for r in it["cases"])
+    assert all(r["pulsed"]["max_newton_res"] < 1.0e-11 and r["continuous"]["max_newton_res"] < 1.0e-11 for r in it["cases"])
+    assert all(0.9999 <= r["pulsed"]["out_over_pel_cyc"] <= 1.0001 for r in it["cases"])
+    assert abs(it_map["baseline_D0"]["pulsing_nped_penalty_pct"]) < 0.01
+    assert abs(it_map["RMP_only"]["pulsing_nped_penalty_pct"]) < 0.01
+    # Both nonlinear cases show strictly negative pulsing penalties (Theorem 2 convexity),
+    # while RMP lowers the continuous baseline yet attenuates the *additional* pulsing penalty.
+    assert it_map["TEM_only"]["pulsing_nped_penalty_pct"] < -2.5
+    assert it_map["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"] < -1.0
+    assert it_map["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"] > it_map["TEM_only"]["pulsing_nped_penalty_pct"]
+    assert it_map["coupled_TEM_plus_RMP"]["continuous"]["n_ped_090_1e19"] < it_map["TEM_only"]["continuous"]["n_ped_090_1e19"]
     assert all(abs(r["pulsed"]["cyc_bal_rel"]) < 1.0e-12 for r in it["cases"])
-    assert all(abs(r["pulsed"]["inst_bal_rel_max"]) < 1.0e-12 for r in it["cases"])
+    assert all(abs(r["pulsed"]["inst_bal_rel_max"]) < 1.0e-11 for r in it["cases"])
+    assert pic3["TEM_only"]["max_last_pass_rel_all"] > 0.45
+
+    # Verify bundled refinement archive matches live run at (N=64, steps=100, cyc=60)
+    # and maintains stable reversed ordering across all 12 Slurm-verified configs.
+    assert len(iconv["iter_refinement"]) == 12
+    for s in iconv["iter_refinement"]:
+        cmap = {r["case"]: r for r in s["cases"]}
+        assert all(r["pulsed"]["max_newton_res"] < 1.0e-11 and r["continuous"]["max_newton_res"] < 1.0e-11 for r in s["cases"])
+        assert -3.1 < cmap["TEM_only"]["pulsing_nped_penalty_pct"] < -2.9
+        assert -1.7 < cmap["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"] < -1.5
+        assert cmap["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"] > cmap["TEM_only"]["pulsing_nped_penalty_pct"]
+        if (s["N"], s["steps"], s["n_cycles"]) == (64, 100, 60):
+            assert cmap["TEM_only"]["pulsing_nped_penalty_pct"] == it_map["TEM_only"]["pulsing_nped_penalty_pct"]
+            assert cmap["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"] == it_map["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"]
+
+    ratio = it_map["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"] / it_map["TEM_only"]["pulsing_nped_penalty_pct"]
+    ref_summary = [
+        {
+            "N": s["N"],
+            "steps": s["steps"],
+            "n_cycles": s["n_cycles"],
+            "TEM_only_dped_pct": next(r["pulsing_nped_penalty_pct"] for r in s["cases"] if r["case"] == "TEM_only"),
+            "coupled_dped_pct": next(r["pulsing_nped_penalty_pct"] for r in s["cases"] if r["case"] == "coupled_TEM_plus_RMP"),
+            "out_over_pel_TEM": next(r["pulsed"]["out_over_pel_cyc"] for r in s["cases"] if r["case"] == "TEM_only"),
+            "max_newton_res_TEM": next(r["pulsed"]["max_newton_res"] for r in s["cases"] if r["case"] == "TEM_only"),
+        }
+        for s in iconv["iter_refinement"]
+    ]
 
     return {
         "status": "PASS",
@@ -330,6 +440,9 @@ def run_all(data_dir):
         "mast_24743_validation": mast,
         "diiid_rmp_validation": diiid,
         "iter_15ma_prediction": it,
+        "iter_coupled_over_tem_penalty_ratio": round(ratio, 3),
+        "iter_legacy_3picard_audit": pic3,
+        "iter_refinement_summary_12cfg": ref_summary,
     }
 
 
@@ -388,6 +501,46 @@ def run_tamper_suite(data_dir):
             sa = json.load(f)
         assert sa["archive_files"]["solve.cpp"]["sha256"] == "0" * 64
     expect_fail("T8_corrupted_archive_sha256", t8_bad_sha)
+    # 9. Claim legacy 3-pass Picard solve was converged to 1e-9
+    def t9_unconv_picard():
+        p3 = model.run_iter_picard3_audit(data_dir)
+        assert p3["TEM_only"]["max_last_pass_rel_all"] < 1.0e-9
+    expect_fail("T9_unconverged_3picard_ITER", t9_unconv_picard)
+    # 10. Reassert withdrawn claim that coupled TEM+RMP pulsing penalty exceeds TEM_only
+    def t10_false_amplification():
+        with open(os.path.join(data_dir, "iter_convergence_pc3143.json")) as f:
+            iconv = json.load(f)
+        s0 = next(s for s in iconv["iter_refinement"] if (s["N"], s["steps"], s["n_cycles"]) == (64, 100, 60))
+        cmap = {r["case"]: r for r in s0["cases"]}
+        assert cmap["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"] < cmap["TEM_only"]["pulsing_nped_penalty_pct"]
+    expect_fail("T10_false_RMP_amplification_claim", t10_false_amplification)
+    # 11. Reassert withdrawn unconditional V >= 0 Theorem 3 monotonicity on counterexample
+    def t11_bad_thm3_vge0():
+        t3 = check_theorem3_greens()
+        ce = t3["nonmonotonic_V_counterexample"]
+        assert ce["P_escape_with_RMP_analytic"] > ce["P_escape_no_RMP_analytic"]
+    expect_fail("T11_thm3_unconditional_Vge0_claim", t11_bad_thm3_vge0)
+    # 12. Perturb a converged nonlinear Backward-Euler step and require residual < 1e-11
+    def t12_newton_res_tamper():
+        grid, n_sep, n_pre, delta_raw, _, _, _, dt, pv = model._setup_iter_inputs(data_dir, 64, 100)
+        params = {
+            "D_neo": 0.02, "D_0": 0.25, "D_tem0": 0.35, "RLn_crit": 4.0, "gamma_stiff": 1.5,
+            "phi_inner": 0.05, "rho_tem_min": 0.70,
+        }
+        sv = [delta_raw[i] * pv[10] for i in range(64)]
+        n_sol, _, _, _, rn = model.newton_be_step(grid, n_pre, dt, n_sep, sv, params, tol=1.0e-12)
+        assert rn < 1.0e-11
+        n_bad = list(n_sol)
+        n_bad[58] *= 1.01
+        Df, Vf, _ = model.eval_D_V_tem_rmp(grid, n_bad, n_sep, params)
+        lo, di, up, rb, _ = model.assemble_step(grid, Df, Vf, n_sep, sg=True)
+        res = []
+        for i in range(64):
+            ln = di[i] * n_bad[i] + (lo[i] * n_bad[i - 1] if i > 0 else 0.0) + (up[i] * n_bad[i + 1] if i < 63 else 0.0) + rb[i]
+            res.append((n_bad[i] - n_pre[i]) - dt * (ln + sv[i]))
+        rel = max(abs(x) for x in res) / max(n_pre)
+        assert rel < 1.0e-11
+    expect_fail("T12_perturbed_nonlinear_BE_residual", t12_newton_res_tamper)
     return tests
 
 
@@ -396,6 +549,11 @@ def main():
     if "--tamper" in sys.argv:
         tests = run_tamper_suite(data_dir)
         print(json.dumps({"tamper_status": "ALL_CAUGHT", "n_tests": len(tests), "tests": tests}, indent=2))
+        return
+    if "--refinement" in sys.argv:
+        cfgs = [(64, 100, 60), (64, 200, 20), (128, 100, 20), (128, 200, 20)]
+        out = [model.run_iter_prediction(data_dir, N=N, steps=st, n_cycles=nc, tol=1.0e-12) for N, st, nc in cfgs]
+        print(json.dumps({"refinement_runs": out}, indent=2))
         return
     res = run_all(data_dir)
     print(json.dumps(res, indent=2))

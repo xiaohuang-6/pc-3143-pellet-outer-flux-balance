@@ -235,9 +235,200 @@ def eval_D_V_tem_rmp(grid, n, n_sep, params):
     return D_f, V_f, rln_f
 
 
+def eval_D_V_and_deriv(grid, n, n_sep, params):
+    """Evaluate D(rho), V(rho), R/L_n, and exact (dD/dnL, dD/dnR) on faces i=1..N."""
+    N = grid["N"]
+    dr = grid["dr_m"]
+    R = grid["R_m"]
+    a = grid["a_m"]
+    rho_f = grid["rho_f"]
+
+    D_f = [0.0] * (N + 1)
+    V_f = [0.0] * (N + 1)
+    rln_f = [0.0] * (N + 1)
+    dD_dL = [0.0] * (N + 1)
+    dD_dR = [0.0] * (N + 1)
+
+    D_neo = params.get("D_neo", 0.02)
+    D_0 = params.get("D_0", 0.0)
+    D_tem0 = params.get("D_tem0", 0.0)
+    RLn_crit = params.get("RLn_crit", 2.0)
+    gamma_s = params.get("gamma_stiff", 1.5)
+    phi_in = params.get("phi_inner", 0.0)
+    c_nu_tem = params.get("c_nu_tem", 0.0)
+    tem_cap = params.get("tem_cap", None)
+    nu0 = params.get("nu0_tem", 0.0)
+    n_ref = params.get("n_ref", 1.0e19)
+    D_top = params.get("D_rmp_top", 0.0)
+    rho_top = params.get("rho_top", 0.93)
+    w_top = params.get("w_top", 0.015)
+    D_foot = params.get("D_rmp_foot", 0.0)
+    rho_foot = params.get("rho_foot", 0.99)
+    w_foot = params.get("w_foot", 0.015)
+    nu_foot_ratio = params.get("nu_foot_ratio", 0.0)
+    nu_top_ratio = params.get("nu_top_ratio", 0.0)
+    v_pinch = params.get("V_edge", 0.0)
+    rho_dep_cut = params.get("rho_tem_min", 0.0)
+
+    for i in range(1, N + 1):
+        rho = rho_f[i]
+        h = dr if i < N else 0.5 * dr
+        rawL = n[i - 1]
+        rawR = n[i] if i < N else n_sep
+        nL = rawL if rawL > 1.0e15 else 1.0e15
+        nR = rawR if rawR > 1.0e15 else 1.0e15
+        actL = 1.0 if rawL > 1.0e15 else 0.0
+        actR = 1.0 if (i < N and rawR > 1.0e15) else 0.0
+
+        n_avg = 0.5 * (nL + nR)
+        inv_avg = 1.0 / n_avg
+        rln = -R * ((nR - nL) / h) * inv_avg
+        rln_f[i] = rln
+
+        d_tem = 0.0
+        dd_drln = 0.0
+        dd_dnavg = 0.0
+        if D_tem0 > 0.0 and rho >= rho_dep_cut:
+            eps = rho * a / R
+            f_t = math.sqrt(2.0 * eps / (1.0 + eps)) if eps > 0.0 else 0.0
+            nu_loc = nu0 * (n_avg / n_ref)
+            coll_damp = 1.0 / (1.0 + c_nu_tem * nu_loc)
+            dcd_dnavg = -coll_damp * coll_damp * c_nu_tem * (nu0 / n_ref)
+            if rln > RLn_crit:
+                u = rln - RLn_crit
+                excess = u ** gamma_s
+                if tem_cap is not None and excess >= tem_cap:
+                    excess = tem_cap
+                    dex_du = 0.0
+                else:
+                    dex_du = gamma_s * (u ** (gamma_s - 1.0))
+                d_tem = D_tem0 * f_t * coll_damp * excess
+                dd_drln = D_tem0 * f_t * coll_damp * dex_du
+                dd_dnavg = D_tem0 * f_t * dcd_dnavg * excess
+            elif rln < -RLn_crit and phi_in > 0.0:
+                u = -rln - RLn_crit
+                excess = u ** gamma_s
+                if tem_cap is not None and excess >= tem_cap:
+                    excess = tem_cap
+                    dex_du = 0.0
+                else:
+                    dex_du = -gamma_s * (u ** (gamma_s - 1.0))
+                d_tem = D_tem0 * phi_in * f_t * coll_damp * excess
+                dd_drln = D_tem0 * phi_in * f_t * coll_damp * dex_du
+                dd_dnavg = D_tem0 * phi_in * f_t * dcd_dnavg * excess
+
+            if dd_drln != 0.0 or dd_dnavg != 0.0:
+                coef = (R / h) * inv_avg * inv_avg
+                dD_dL[i] = (dd_drln * (coef * nR) + dd_dnavg * 0.5) * actL
+                dD_dR[i] = (dd_drln * (-coef * nL) + dd_dnavg * 0.5) * actR
+
+        d_rmp = 0.0
+        if D_top > 0.0:
+            d_rmp += (D_top / (1.0 + nu_top_ratio)) * math.exp(-0.5 * ((rho - rho_top) / w_top) ** 2)
+        if D_foot > 0.0:
+            d_rmp += (D_foot / (1.0 + nu_foot_ratio)) * math.exp(-0.5 * ((rho - rho_foot) / w_foot) ** 2)
+
+        D_f[i] = D_neo + D_0 + d_tem + d_rmp
+        V_f[i] = v_pinch * rho
+    return D_f, V_f, rln_f, dD_dL, dD_dR
+
+
+def newton_be_step(grid, n_old, dt, n_sep, sv, params, tol=1.0e-12, max_it=40):
+    """Solve nonlinear Backward-Euler step to ||R||_inf / scale < tol via damped tridiagonal Newton."""
+    N = grid["N"]
+    dr = grid["dr_m"]
+    dV = grid["dV"]
+    S_f = grid["S_f"]
+    inv_l = [S_f[i] / dV[i - 1] if i >= 1 else 0.0 for i in range(N + 1)]
+    inv_r = [S_f[i] / dV[i] if 1 <= i < N else 0.0 for i in range(N + 1)]
+    hs = [dr if i < N else 0.5 * dr for i in range(N + 1)]
+    pure_diff = params.get("V_edge", 0.0) == 0.0
+
+    def res_and_jac(n_vec, need_jac=True):
+        Df, Vf, rln_f, dDL, dDR = eval_D_V_and_deriv(grid, n_vec, n_sep, params)
+        res = [(n_vec[i] - n_old[i]) - dt * sv[i] for i in range(N)]
+        if need_jac:
+            j_lo = [0.0] * N
+            j_di = [1.0] * N
+            j_up = [0.0] * N
+        for i in range(1, N + 1):
+            h = hs[i]
+            D = Df[i]
+            nL = n_vec[i - 1]
+            nR = n_vec[i] if i < N else n_sep
+            if pure_diff:
+                dn = (nL - nR) / h
+                cL = D / h
+                cR = -cL
+                gi = D * dn
+                dgi_dD = dn
+            else:
+                V = Vf[i]
+                pe = V * h / D
+                cL = (D / h) * bernoulli(-pe)
+                cR = -(D / h) * bernoulli(pe)
+                gi = cL * nL + cR * nR
+                if need_jac:
+                    ep = D * 1.0e-7
+                    p1 = V * h / (D + ep)
+                    dcL = (((D + ep) / h) * bernoulli(-p1) - cL) / ep
+                    dcR = (-((D + ep) / h) * bernoulli(p1) - cR) / ep
+                    dgi_dD = dcL * nL + dcR * nR
+            il = inv_l[i]
+            res[i - 1] += dt * il * gi
+            if i < N:
+                ir = inv_r[i]
+                res[i] -= dt * ir * gi
+            if need_jac:
+                dg_dL = cL + dgi_dD * dDL[i]
+                dg_dR = cR + dgi_dD * dDR[i]
+                j_di[i - 1] += dt * il * dg_dL
+                if i < N:
+                    j_up[i - 1] += dt * il * dg_dR
+                    j_lo[i] -= dt * ir * dg_dL
+                    j_di[i] -= dt * ir * dg_dR
+        if need_jac:
+            return res, Df, rln_f, j_lo, j_di, j_up
+        return res, Df, rln_f
+
+    n = list(n_old)
+    scale = max(1.0e15, max(n_old))
+    for it in range(max_it):
+        res, Df, rln_f, j_lo, j_di, j_up = res_and_jac(n, True)
+        nr = max(abs(x) for x in res) / scale
+        if nr < tol:
+            return n, Df, rln_f, it, nr
+        dn = thomas_solve(j_lo, j_di, j_up, [-x for x in res])
+        alpha = 1.0
+        accepted = False
+        while alpha >= 1.0 / 256.0:
+            nt = [n[i] + alpha * dn[i] for i in range(N)]
+            if min(nt) > 1.0e15:
+                rt, Dft, rlnt = res_and_jac(nt, False)
+                nrt = max(abs(x) for x in rt) / scale
+                if nrt < (1.0 - 1.0e-4 * alpha) * nr or nrt < tol:
+                    n, Df, rln_f, nr = nt, Dft, rlnt, nrt
+                    accepted = True
+                    break
+            alpha *= 0.5
+        if not accepted:
+            Df_p, Vf_p, _ = eval_D_V_tem_rmp(grid, n, n_sep, params)
+            lo_p, di_p, up_p, rb_p, _ = assemble_step(grid, Df_p, Vf_p, n_sep, sg=True)
+            npic = step_be(n_old, dt, lo_p, di_p, up_p, rb_p, sv)
+            n = [0.7 * n[i] + 0.3 * npic[i] for i in range(N)]
+    res, Df, rln_f = res_and_jac(n, False)
+    return n, Df, rln_f, max_it, max(abs(x) for x in res) / scale
+
+
 def solve_steady_state(grid, n_sep, s_vec, params, tol=1.0e-11, max_iter=60):
     N = grid["N"]
     n = [n_sep * (1.5 - 0.5 * r) for r in grid["rho_c"]]
+    if params.get("D_tem0", 0.0) == 0.0:
+        D_f, V_f, rln_f = eval_D_V_tem_rmp(grid, n, n_sep, params)
+        low, diag, up, rhs_bc, face_c = assemble_step(grid, D_f, V_f, n_sep, sg=True)
+        n = thomas_solve([-x for x in low], [-x for x in diag], [-x for x in up], [rhs_bc[i] + s_vec[i] for i in range(N)])
+        g = compute_face_fluxes(face_c, n, n_sep)
+        return n, g, D_f, rln_f, 1
     for it in range(max_iter):
         D_f, V_f, rln_f = eval_D_V_tem_rmp(grid, n, n_sep, params)
         low, diag, up, rhs_bc, face_c = assemble_step(grid, D_f, V_f, n_sep, sg=True)
@@ -292,7 +483,7 @@ def run_mast_validation(data_dir):
     s_nbi = (gp["N_NBI_315_322ms"] / 0.007) / V_tot
     s_vec = [s_nbi if r <= 0.7 else 0.0 for r in grid["rho_c"]]
 
-    def run_case(label, D_fn, dt_tot=0.006, nsteps=120):
+    def run_case(label, D_fn, dt_tot=0.006, nsteps=120, nonlinear=False):
         dt = dt_tot / nsteps
         n = list(n_init)
         s0 = sum(n[i] * grid["dV"][i] for i in range(N))
@@ -300,15 +491,41 @@ def run_mast_validation(data_dir):
         V_f = [0.0] * (N + 1)
         i_core = max(i for i, r in enumerate(grid["rho_f"]) if r <= 0.69)
         core_init = sum(n[i] * grid["dV"][i] for i in range(i_core))
+        max_pic_rel = 0.0
+        max_pic_it = 0
+        nonconv = 0
         for step in range(nsteps):
             frac = (step + 1) / nsteps
             # Linearly interpolated outer boundary value between measured t0_tabl & t0_10ms
             n_sep_t = v1[-1] + frac * (v2[-1] - v1[-1])
             n_old = list(n)
-            for _pic in range(2):
-                D_f = [D_fn(r, n, n_sep_t, i) for i, r in enumerate(grid["rho_f"])]
+            if not nonlinear:
+                D_f = [D_fn(r, n_old, n_sep_t, i) for i, r in enumerate(grid["rho_f"])]
                 low, diag, up, rhs_bc, face_c = assemble_step(grid, D_f, V_f, n_sep_t, sg=True)
                 n = step_be(n_old, dt, low, diag, up, rhs_bc, s_vec)
+                it_u = 1
+                rel = 0.0
+            else:
+                n_it = list(n_old)
+                rel = 1.0
+                it_u = 0
+                for pic in range(120):
+                    D_f = [D_fn(r, n_it, n_sep_t, i) for i, r in enumerate(grid["rho_f"])]
+                    low, diag, up, rhs_bc, face_c = assemble_step(grid, D_f, V_f, n_sep_t, sg=True)
+                    n_new = step_be(n_old, dt, low, diag, up, rhs_bc, s_vec)
+                    rel = max(abs(n_new[i] - n_it[i]) / max(1.0e15, n_new[i]) for i in range(N))
+                    it_u = pic + 1
+                    if rel < 1.0e-10:
+                        n_it = n_new
+                        break
+                    n_it = [0.5 * n_it[i] + 0.5 * n_new[i] for i in range(N)]
+                if rel >= 1.0e-10:
+                    nonconv += 1
+                n = n_it
+                D_f = [D_fn(r, n, n_sep_t, i) for i, r in enumerate(grid["rho_f"])]
+                _, _, _, _, face_c = assemble_step(grid, D_f, V_f, n_sep_t, sg=True)
+            max_pic_rel = max(max_pic_rel, rel)
+            max_pic_it = max(max_pic_it, it_u)
             g = compute_face_fluxes(face_c, n, n_sep_t)
             for i in range(N):
                 src_k, src_c = kahan_add(src_k, src_c, dt * s_vec[i] * grid["dV"][i])
@@ -330,6 +547,9 @@ def run_mast_validation(data_dir):
             "core_fuel_frac_pct": round(100.0 * (dN_core - sum(s_vec[i] * grid["dV"][i] for i in range(i_core)) * dt_tot) / gp["N_pel_atoms"], 2),
             "edge_lost_particles_1e19": round(sink_k / 1.0e19, 3),
             "rel_balance_err": float(f"{bal_rel:.3e}"),
+            "max_pic_rel": float(f"{max_pic_rel:.3e}"),
+            "max_pic_it": max_pic_it,
+            "nonconverged_steps": nonconv,
             "peak_rho": round(grid["rho_c"][max(range(N), key=lambda i: n[i])], 4),
             "peak_ne_1e19": round(max(n) / 1.0e19, 3),
         }
@@ -371,7 +591,7 @@ def run_mast_validation(data_dir):
             {"model": "no_evolution_t0_tabl", "rmse_all_1e19": round(rmse_static_all, 3), "rmse_outer_1e19": round(rmse_static_out, 3), "rmse_inner_1e19": round(rmse_static_in, 3)},
             run_case("neoclassical_0.0175", lambda r, n, ns, i: 0.0175),
             run_case("symmetric_1.5_Valovic2013", lambda r, n, ns, i: 1.5),
-            run_case("asymmetric_TEM_2.0_Garzotti2014", D_asym_tem),
+            run_case("asymmetric_TEM_2.0_Garzotti2014", D_asym_tem, nonlinear=True),
         ],
     }
 
@@ -391,7 +611,7 @@ def run_diiid_rmp_validation(data_dir):
     s_vec = [0.0] * N
     s_vec[0] = 1.0e20 / grid["dV"][0]
     D_base = {"D_neo": 0.0, "D_0": p["D_perp_m2_s"]}
-    n0, _, _, _, _ = solve_steady_state(grid, 0.0, s_vec, D_base, max_iter=2)
+    n0, _, _, _, _ = solve_steady_state(grid, 0.0, s_vec, D_base, max_iter=60)
     n0_q4 = interp_linear(grid["rho_c"], n0, 0.93)
     f_sep = 0.28  # Fig. 4 DIII-D separatrix-to-pedestal density ratio (~0.7/2.5)
 
@@ -403,7 +623,7 @@ def run_diiid_rmp_validation(data_dir):
             "D_rmp_top": 0.25 * D_foot0 * scale, "rho_top": 0.93, "w_top": 0.010,
             "D_rmp_foot": D_foot0 * scale, "rho_foot": 0.99, "w_foot": 0.010,
         }
-        n1, _, _, _, _ = solve_steady_state(grid, 0.0, s_vec, params, max_iter=2)
+        n1, _, _, _, _ = solve_steady_state(grid, 0.0, s_vec, params, max_iter=60)
         n1_q4 = interp_linear(grid["rho_c"], n1, 0.93)
         return 100.0 * (1.0 - f_sep) * (n0_q4 - n1_q4) / n0_q4
 
@@ -463,7 +683,7 @@ def run_diiid_rmp_validation(data_dir):
 # ==============================================================================
 # Prediction 3: ITER 15 MA / 5.3 T / Q=10 periodic steady-state pellet cycle
 # ==============================================================================
-def run_iter_prediction(data_dir):
+def _setup_iter_inputs(data_dir, N, steps):
     with open(os.path.join(data_dir, "iter_polevoi2018_fig5.json")) as f:
         itd = json.load(f)
     sc = itd["scenario"]
@@ -472,8 +692,7 @@ def run_iter_prediction(data_dir):
     post_x = [p[0] for p in itd["post_pellet_ne_1e19_m3"]]
     post_y = [p[1] * 1.0e19 for p in itd["post_pellet_ne_1e19_m3"]]
 
-    grid = build_grid(64, sc["R_m"], sc["a_m"], sc["kappa"], rho_min=0.0)
-    N = grid["N"]
+    grid = build_grid(N, sc["R_m"], sc["a_m"], sc["kappa"], rho_min=0.0)
     n_sep = 4.6e19
     n_pre = [interp_linear(pre_x, pre_y, r) if r >= pre_x[0] else pre_y[0] + 0.8e19 * (1.0 - (r / pre_x[0]) ** 2) for r in grid["rho_c"]]
 
@@ -491,12 +710,53 @@ def run_iter_prediction(data_dir):
 
     T_cyc = 0.5
     sigma_t = 0.012
-    n_cycles = 20
-    steps = 100
     dt = T_cyc / steps
     pv = [math.exp(-0.5 * (((k + 0.5) * dt - 0.05) / sigma_t) ** 2) for k in range(steps)]
     p_norm = sum(pv) * dt
     pv = [v / p_norm for v in pv]
+    return grid, n_sep, n_pre, delta_raw, pel_particles, T_cyc, sigma_t, dt, pv
+
+
+def run_iter_picard3_audit(data_dir):
+    """Reproduce the unconverged 3-pass Picard residual from the initial submission."""
+    N, steps, n_cycles = 64, 100, 20
+    grid, n_sep, n_pre, delta_raw, _, _, _, dt, pv = _setup_iter_inputs(data_dir, N, steps)
+    out = {}
+    for name, Dt, Rt, Rf in [("TEM_only", 0.35, 0.0, 0.0), ("coupled_TEM_plus_RMP", 0.35, 0.5, 2.0)]:
+        params = {
+            "D_neo": 0.02, "D_0": 0.25,
+            "D_tem0": Dt, "RLn_crit": 4.0, "gamma_stiff": 1.5,
+            "phi_inner": 0.05, "rho_tem_min": 0.70,
+            "D_rmp_top": Rt, "rho_top": 0.93, "w_top": 0.015,
+            "D_rmp_foot": Rf, "rho_foot": 0.985, "w_foot": 0.012,
+        }
+        n = list(n_pre)
+        max_all = max_c19 = 0.0
+        for cyc in range(n_cycles):
+            for k in range(steps):
+                sv = [delta_raw[i] * pv[k] for i in range(N)]
+                n_old = list(n)
+                for _ in range(3):
+                    n_prev = list(n)
+                    Df, Vf, _ = eval_D_V_tem_rmp(grid, n, n_sep, params)
+                    lo, di, up, rb, _ = assemble_step(grid, Df, Vf, n_sep, sg=True)
+                    n = step_be(n_old, dt, lo, di, up, rb, sv)
+                rel = max(abs(n[i] - n_prev[i]) / max(1.0e15, n[i]) for i in range(N))
+                if rel > max_all:
+                    max_all = rel
+                if cyc == n_cycles - 1 and rel > max_c19:
+                    max_c19 = rel
+        out[name] = {
+            "max_last_pass_rel_all": round(max_all, 4),
+            "max_last_pass_rel_cyc19": round(max_c19, 4),
+        }
+    return out
+
+
+def run_iter_prediction(data_dir, N=64, steps=100, n_cycles=60, tol=1.0e-12, case_names=None):
+    grid, n_sep, n_pre, delta_raw, pel_particles, T_cyc, sigma_t, dt, pv = _setup_iter_inputs(data_dir, N, steps)
+    dr = grid["dr_m"]
+    hs = [dr if i < N else 0.5 * dr for i in range(N + 1)]
     p_cont = 1.0 / T_cyc
 
     def run_mode(mode, D_tem0, D_rmp_top, D_rmp_foot):
@@ -510,6 +770,13 @@ def run_iter_prediction(data_dir):
         n = list(n_pre)
         i_082 = min(i for i, r in enumerate(grid["rho_f"]) if r >= 0.82)
         i_093 = min(i for i, r in enumerate(grid["rho_f"]) if r >= 0.93)
+        is_linear = (D_tem0 == 0.0)
+        if is_linear:
+            Df_lin, Vf_lin, _ = eval_D_V_tem_rmp(grid, n, n_sep, params)
+            lo_l, di_l, up_l, rb_l, fc_l = assemble_step(grid, Df_lin, Vf_lin, n_sep, sg=True)
+        max_res = 0.0
+        max_it = 0
+        nonconv = 0
         for cyc in range(n_cycles):
             if cyc == n_cycles - 1:
                 s0_cyc = sum(n[i] * grid["dV"][i] for i in range(N))
@@ -520,15 +787,33 @@ def run_iter_prediction(data_dir):
                 g_sep_t = []
                 g_093_t = []
                 bal_max = 0.0
+                max_rln_out = 0.0
+                mean_rln_093 = 0.0
+                mean_dtem_093 = 0.0
+                max_dtem_093 = 0.0
+                mean_dtem_frac_093 = 0.0
+                max_dtem_frac_093 = 0.0
             for k in range(steps):
                 pt = pv[k] if mode == "pulsed" else p_cont
                 sv = [delta_raw[i] * pt for i in range(N)]
                 n_old = list(n)
-                for _pic in range(3):
-                    Df, Vf, _ = eval_D_V_tem_rmp(grid, n, n_sep, params)
-                    lo, di, up, rb, fc = assemble_step(grid, Df, Vf, n_sep, sg=True)
-                    n = step_be(n_old, dt, lo, di, up, rb, sv)
-                g = compute_face_fluxes(fc, n, n_sep)
+                if is_linear:
+                    n = step_be(n_old, dt, lo_l, di_l, up_l, rb_l, sv)
+                    Df = Df_lin
+                    it_u, rn = 1, 0.0
+                    g = compute_face_fluxes(fc_l, n, n_sep)
+                else:
+                    n, Df, rln_f, it_u, rn = newton_be_step(grid, n_old, dt, n_sep, sv, params, tol=tol)
+                    if rn >= tol:
+                        nonconv += 1
+                    g = [0.0] * (N + 1)
+                    for i in range(1, N):
+                        g[i] = (Df[i] / hs[i]) * (n[i - 1] - n[i])
+                    g[N] = (Df[N] / hs[N]) * (n[N - 1] - n_sep)
+                if rn > max_res:
+                    max_res = rn
+                if it_u > max_it:
+                    max_it = it_u
                 if cyc == n_cycles - 1:
                     for i in range(N + 1):
                         g_sum[i] += g[i] / steps
@@ -536,7 +821,7 @@ def run_iter_prediction(data_dir):
                         n_sum[i] += n[i] / steps
                         src_k, src_c = kahan_add(src_k, src_c, dt * sv[i] * grid["dV"][i])
                     sink_k, sink_c = kahan_add(sink_k, sink_c, dt * g[N] * grid["S_f"][N])
-                    if (k + 1) % (steps // 4) == 0:
+                    if steps % 4 == 0 and (k + 1) % (steps // 4) == 0:
                         for i in range(N + 1):
                             g_alias_4[i] += g[i] / 4.0
                     lhs_b = sum(((n[i] - n_old[i]) / dt - sv[i]) * grid["dV"][i] for i in range(i_093))
@@ -544,10 +829,25 @@ def run_iter_prediction(data_dir):
                     bal_max = max(bal_max, abs(lhs_b - rhs_b) / max(1.0, abs(rhs_b) + 1.0e18))
                     g_sep_t.append(g[N])
                     g_093_t.append(g[i_093])
+                    if not is_linear:
+                        for i in range(i_082, N + 1):
+                            if rln_f[i] > max_rln_out:
+                                max_rln_out = rln_f[i]
+                        rho = grid["rho_f"][i_093]
+                        drmp = D_rmp_top * math.exp(-0.5 * ((rho - 0.93) / 0.015) ** 2) + D_rmp_foot * math.exp(-0.5 * ((rho - 0.985) / 0.012) ** 2)
+                        dtem = max(0.0, Df[i_093] - 0.27 - drmp)
+                        mean_rln_093 += rln_f[i_093] / steps
+                        mean_dtem_093 += dtem / steps
+                        if dtem > max_dtem_093:
+                            max_dtem_093 = dtem
+                        frac_t = dtem / Df[i_093]
+                        mean_dtem_frac_093 += frac_t / steps
+                        if frac_t > max_dtem_frac_093:
+                            max_dtem_frac_093 = frac_t
         s_end = sum(n[i] * grid["dV"][i] for i in range(N))
         cyc_bal_rel = (s_end - s0_cyc - src_k + sink_k) / max(1.0, src_k)
         out_over_pel = sink_k / src_k
-        return {
+        rec = {
             "n_ped_090_1e19": round(interp_linear(grid["rho_c"], n_sum, 0.90) / 1.0e19, 4),
             "n_core_1e19": round(n_sum[0] / 1.0e19, 4),
             "mean_Gamma_082_1e20": round(g_sum[i_082] / 1.0e20, 4),
@@ -561,7 +861,20 @@ def run_iter_prediction(data_dir):
             "out_over_pel_cyc": round(out_over_pel, 4),
             "cyc_bal_rel": float(f"{cyc_bal_rel:.3e}"),
             "inst_bal_rel_max": float(f"{bal_max:.3e}"),
+            "max_newton_res": float(f"{max_res:.3e}"),
+            "max_newton_it": max_it,
+            "nonconverged_steps": nonconv,
         }
+        if not is_linear:
+            rec.update({
+                "max_rln_out": round(max_rln_out, 3),
+                "mean_rln_093": round(mean_rln_093, 3),
+                "mean_dtem_093": round(mean_dtem_093, 3),
+                "max_dtem_093": round(max_dtem_093, 3),
+                "mean_dtem_frac_093": round(mean_dtem_frac_093, 3),
+                "max_dtem_frac_093": round(max_dtem_frac_093, 3),
+            })
+        return rec
 
     specs = [
         ("baseline_D0", 0.0, 0.0, 0.0),
@@ -569,6 +882,8 @@ def run_iter_prediction(data_dir):
         ("RMP_only", 0.0, 0.5, 2.0),
         ("coupled_TEM_plus_RMP", 0.35, 0.5, 2.0),
     ]
+    if case_names is not None:
+        specs = [s for s in specs if s[0] in case_names]
     rows = []
     for name, Dt, Rt, Rf in specs:
         p_res = run_mode("pulsed", Dt, Rt, Rf)
@@ -581,6 +896,9 @@ def run_iter_prediction(data_dir):
             "pulsing_ncore_penalty_pct": round(100.0 * (p_res["n_core_1e19"] - c_res["n_core_1e19"]) / c_res["n_core_1e19"], 3),
         })
     return {
+        "N": N,
+        "steps_per_cycle": steps,
+        "nonlinear_solver": f"analytic_tridiagonal_newton_tol_{tol:.0e}",
         "pellet_particles_per_pulse_1e21": round(pel_particles / 1.0e21, 3),
         "pellet_freq_Hz": 1.0 / T_cyc,
         "cycle_s": T_cyc,
