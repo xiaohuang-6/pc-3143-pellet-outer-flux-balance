@@ -11,11 +11,11 @@ Verifies:
   4. Theorem 4: M-matrix positivity/stability, exact analytical steady-state convergence
      (ghost-BC upwind O(dx) vs exact-Dirichlet Scharfetter-Gummel O(dx^2), Euler vs BE vs CN),
      exact OU innovation variance check, Kahan balance fix, and archived PC-3143 shard summary.
-  5. Experimental validations (MAST #24743 Garzotti 2014 converged nonlinear solve, DIII-D
-     n=2 RMP Hu 2019 exact linear solve) and ITER 15 MA / 5.3 T / Q=10 periodic-steady-state
-     prediction (converged analytic tridiagonal Newton, tol=1e-12, plus grid/time-step
-     refinement verification against data/iter_convergence_pc3143.json).
-  6. Self-contained tamper test suite (--tamper) with 12 adversarial checks.
+  5. Experimental comparisons (MAST #24743 Garzotti 2014 converged uniform-D and D_out scans,
+     DIII-D n=2 RMP Hu 2019 exact linear solve) and ITER 15 MA / 5.3 T / Q=10 periodic-steady-state
+     regime map (converged analytic tridiagonal Newton, tol=1e-12, 12-config refinement archive,
+     and 30-cell (D_0, s_RMP) sign-reversal scan in data/round2_scans_pc3143.json).
+  6. Self-contained tamper test suite (--tamper) with 13 adversarial checks.
 """
 
 import json
@@ -378,13 +378,25 @@ def run_all(data_dir):
     pic3 = model.run_iter_picard3_audit(data_dir)
     with open(os.path.join(data_dir, "iter_convergence_pc3143.json")) as f:
         iconv = json.load(f)
+    with open(os.path.join(data_dir, "round2_scans_pc3143.json")) as f:
+        r2 = json.load(f)
 
-    # Sanity assertions on physical validations & converged ITER prediction
+    # Sanity assertions on experimental comparisons & MAST uniform-D / D_out scans
     m_map = {r["model"]: r for r in mast["models"]}
+    u_map = {r["D_m2_s"]: r for r in mast["uniform_D_scan"]}
+    a_map = {r["D_out_m2_s"]: r for r in mast["asymmetric_D_out_scan"]}
     assert m_map["asymmetric_TEM_2.0_Garzotti2014"]["rmse_all_1e19"] < m_map["symmetric_1.5_Valovic2013"]["rmse_all_1e19"]
     assert m_map["asymmetric_TEM_2.0_Garzotti2014"]["rmse_outer_1e19"] < m_map["no_evolution_t0_tabl"]["rmse_outer_1e19"]
+    # Fair scan check: uniform D=0.3 beats fixed asymmetric D_out=2.0 on all RMSEs and core fueling,
+    # while tuned asymmetric D_out=0.7 achieves lower profile RMSE yet still underpredicts core fueling.
+    assert u_map[0.3]["rmse_all_1e19"] < a_map[2.0]["rmse_all_1e19"]
+    assert u_map[0.3]["rmse_outer_1e19"] < a_map[2.0]["rmse_outer_1e19"]
+    assert u_map[0.3]["rmse_inner_1e19"] < a_map[2.0]["rmse_inner_1e19"]
+    assert u_map[0.3]["core_fuel_frac_pct"] > 5.0 and a_map[0.7]["core_fuel_frac_pct"] < 2.0
+    assert a_map[0.7]["rmse_all_1e19"] < u_map[0.3]["rmse_all_1e19"]
     assert m_map["asymmetric_TEM_2.0_Garzotti2014"]["nonconverged_steps"] == 0
     assert m_map["asymmetric_TEM_2.0_Garzotti2014"]["max_pic_rel"] < 1.0e-10
+    assert all(r["nonconverged_steps"] == 0 and r["max_pic_rel"] < 1.0e-10 for r in mast["asymmetric_D_out_scan"])
     assert diiid["rmse_in_sample_pct"] < 1.0
     assert diiid["rmse_loso_cv_pct"] < 1.2
 
@@ -394,8 +406,9 @@ def run_all(data_dir):
     assert all(0.9999 <= r["pulsed"]["out_over_pel_cyc"] <= 1.0001 for r in it["cases"])
     assert abs(it_map["baseline_D0"]["pulsing_nped_penalty_pct"]) < 0.01
     assert abs(it_map["RMP_only"]["pulsing_nped_penalty_pct"]) < 0.01
-    # Both nonlinear cases show strictly negative pulsing penalties (Theorem 2 convexity),
-    # while RMP lowers the continuous baseline yet attenuates the *additional* pulsing penalty.
+    # Both nonlinear cases show strictly negative pulsing penalties (Theorem 2 convexity).
+    # At the *reference* coefficients (D_0=0.25, s_RMP=1.0), RMP attenuates the penalty (0.522x),
+    # while weaker RMP or smaller D_0 reverses the sign (see r2["iter_2d_scan"]).
     assert it_map["TEM_only"]["pulsing_nped_penalty_pct"] < -2.5
     assert it_map["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"] < -1.0
     assert it_map["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"] > it_map["TEM_only"]["pulsing_nped_penalty_pct"]
@@ -405,7 +418,6 @@ def run_all(data_dir):
     assert pic3["TEM_only"]["max_last_pass_rel_all"] > 0.45
 
     # Verify bundled refinement archive matches live run at (N=64, steps=100, cyc=60)
-    # and maintains stable reversed ordering across all 12 Slurm-verified configs.
     assert len(iconv["iter_refinement"]) == 12
     for s in iconv["iter_refinement"]:
         cmap = {r["case"]: r for r in s["cases"]}
@@ -416,6 +428,18 @@ def run_all(data_dir):
         if (s["N"], s["steps"], s["n_cycles"]) == (64, 100, 60):
             assert cmap["TEM_only"]["pulsing_nped_penalty_pct"] == it_map["TEM_only"]["pulsing_nped_penalty_pct"]
             assert cmap["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"] == it_map["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"]
+
+    # Verify 30-cell (D_0, s_RMP) regime scan shows both amplification and attenuation regimes
+    s2 = {(r["D_0_m2_s"], r["s_RMP"]): r for r in r2["iter_2d_scan"]}
+    assert len(s2) == 30
+    assert all(r["pulsed"]["nonconverged_steps"] == 0 and r["continuous"]["nonconverged_steps"] == 0 for r in s2.values())
+    assert all(r["pulsed"]["max_newton_res"] <= 1.0e-12 and r["continuous"]["max_newton_res"] <= 1.0e-12 for r in s2.values())
+    assert all(abs(r["pulsed"]["out_over_pel_cyc"] - 1.0) <= 1.0e-5 for r in s2.values())
+    assert s2[(0.25, 0.0)]["pulsing_nped_penalty_pct"] == it_map["TEM_only"]["pulsing_nped_penalty_pct"]
+    assert s2[(0.25, 1.0)]["pulsing_nped_penalty_pct"] == it_map["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"]
+    assert s2[(0.10, 1.0)]["ratio_vs_TEM_only"] > 1.0  # RMP amplifies at lower D_0
+    assert s2[(0.25, 0.2)]["ratio_vs_TEM_only"] > 1.0  # RMP amplifies at weaker s_RMP
+    assert s2[(0.25, 1.0)]["ratio_vs_TEM_only"] < 1.0  # RMP attenuates at reference coeffs
 
     ratio = it_map["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"] / it_map["TEM_only"]["pulsing_nped_penalty_pct"]
     ref_summary = [
@@ -430,6 +454,17 @@ def run_all(data_dir):
         }
         for s in iconv["iter_refinement"]
     ]
+    regime_summary = [
+        {
+            "D_0_m2_s": r["D_0_m2_s"],
+            "s_RMP": r["s_RMP"],
+            "dped_pct": r["pulsing_nped_penalty_pct"],
+            "ratio_vs_TEM_only": r["ratio_vs_TEM_only"],
+            "cycles_pulsed": r["pulsed"]["cycles_used"],
+            "out_over_pel": r["pulsed"]["out_over_pel_cyc"],
+        }
+        for r in r2["iter_2d_scan"]
+    ]
 
     return {
         "status": "PASS",
@@ -437,12 +472,13 @@ def run_all(data_dir):
         "theorem2_convexity": t2,
         "theorem3_greens_escape": t3,
         "theorem4_numerics_and_audit": t4,
-        "mast_24743_validation": mast,
+        "mast_24743_comparison": mast,
         "diiid_rmp_validation": diiid,
-        "iter_15ma_prediction": it,
-        "iter_coupled_over_tem_penalty_ratio": round(ratio, 3),
+        "iter_15ma_reference_case": it,
+        "iter_coupled_over_tem_penalty_ratio_ref": round(ratio, 3),
         "iter_legacy_3picard_audit": pic3,
         "iter_refinement_summary_12cfg": ref_summary,
+        "iter_2d_regime_scan_summary": regime_summary,
     }
 
 
@@ -506,14 +542,14 @@ def run_tamper_suite(data_dir):
         p3 = model.run_iter_picard3_audit(data_dir)
         assert p3["TEM_only"]["max_last_pass_rel_all"] < 1.0e-9
     expect_fail("T9_unconverged_3picard_ITER", t9_unconv_picard)
-    # 10. Reassert withdrawn claim that coupled TEM+RMP pulsing penalty exceeds TEM_only
-    def t10_false_amplification():
-        with open(os.path.join(data_dir, "iter_convergence_pc3143.json")) as f:
-            iconv = json.load(f)
-        s0 = next(s for s in iconv["iter_refinement"] if (s["N"], s["steps"], s["n_cycles"]) == (64, 100, 60))
-        cmap = {r["case"]: r for r in s0["cases"]}
-        assert cmap["coupled_TEM_plus_RMP"]["pulsing_nped_penalty_pct"] < cmap["TEM_only"]["pulsing_nped_penalty_pct"]
-    expect_fail("T10_false_RMP_amplification_claim", t10_false_amplification)
+    # 10. Claim universal RMP sign (either always amplifies or always attenuates)
+    def t10_false_universal_sign():
+        with open(os.path.join(data_dir, "round2_scans_pc3143.json")) as f:
+            r2 = json.load(f)
+        s2 = {(r["D_0_m2_s"], r["s_RMP"]): r["ratio_vs_TEM_only"] for r in r2["iter_2d_scan"]}
+        # Fails because (0.25, 1.0) gives 0.522 < 1 while (0.10, 1.0) gives 1.515 > 1
+        assert all(v > 1.0 for k, v in s2.items() if k[1] > 0.0) or all(v < 1.0 for k, v in s2.items() if k[1] > 0.0)
+    expect_fail("T10_false_universal_RMP_sign_claim", t10_false_universal_sign)
     # 11. Reassert withdrawn unconditional V >= 0 Theorem 3 monotonicity on counterexample
     def t11_bad_thm3_vge0():
         t3 = check_theorem3_greens()
@@ -541,6 +577,14 @@ def run_tamper_suite(data_dir):
         rel = max(abs(x) for x in res) / max(n_pre)
         assert rel < 1.0e-11
     expect_fail("T12_perturbed_nonlinear_BE_residual", t12_newton_res_tamper)
+    # 13. Reassert overstated claim that fixed asymmetric D_out=2.0 beats all uniform D on MAST
+    def t13_mast_uniform_claim():
+        with open(os.path.join(data_dir, "round2_scans_pc3143.json")) as f:
+            r2 = json.load(f)
+        u_map = {r["D_m2_s"]: r for r in r2["mast_scans"]["uniform_D_scan"]}
+        a_map = {r["D_out_m2_s"]: r for r in r2["mast_scans"]["asymmetric_D_out_scan"]}
+        assert a_map[2.0]["rmse_all_1e19"] < u_map[0.3]["rmse_all_1e19"]
+    expect_fail("T13_false_MAST_asym_beats_all_uniform", t13_mast_uniform_claim)
     return tests
 
 

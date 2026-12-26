@@ -509,7 +509,7 @@ def run_mast_validation(data_dir):
                 n_it = list(n_old)
                 rel = 1.0
                 it_u = 0
-                for pic in range(120):
+                for pic in range(160):
                     D_f = [D_fn(r, n_it, n_sep_t, i) for i, r in enumerate(grid["rho_f"])]
                     low, diag, up, rhs_bc, face_c = assemble_step(grid, D_f, V_f, n_sep_t, sg=True)
                     n_new = step_be(n_old, dt, low, diag, up, rhs_bc, s_vec)
@@ -554,15 +554,33 @@ def run_mast_validation(data_dir):
             "peak_ne_1e19": round(max(n) / 1.0e19, 3),
         }
 
-    def D_asym_tem(r, n, n_sep_t, i):
-        if i == 0:
-            return 0.0175
-        nL = n[i - 1]
-        nR = n[i] if i < N else n_sep_t
-        h = grid["dr_m"] if i < N else 0.5 * grid["dr_m"]
-        rln = -gp["R_m"] * ((nR - nL) / h) / max(1.0e15, 0.5 * (nL + nR))
-        w = 0.5 * (1.0 + math.tanh(rln / 0.5))
-        return 0.0175 + (2.0 - 0.0175) * w
+    def make_asym(D_out, D_in=0.0175):
+        def fn(r, n, n_sep_t, i):
+            if i == 0:
+                return D_in
+            nL = n[i - 1]
+            nR = n[i] if i < N else n_sep_t
+            h = grid["dr_m"] if i < N else 0.5 * grid["dr_m"]
+            rln = -gp["R_m"] * ((nR - nL) / h) / max(1.0e15, 0.5 * (nL + nR))
+            w = 0.5 * (1.0 + math.tanh(rln / 0.5))
+            return D_in + (D_out - D_in) * w
+        return fn
+
+    D_asym_tem = make_asym(2.0, 0.0175)
+
+    uniform_vals = [0.0175, 0.1, 0.2, 0.25, 0.3, 0.4, 0.5, 0.7, 1.0, 1.5, 2.0]
+    asym_vals = [0.1, 0.2, 0.3, 0.5, 0.6, 0.7, 0.8, 1.0, 1.5, 2.0]
+    uniform_scan = []
+    for Dv in uniform_vals:
+        r = run_case(f"uniform_{Dv}", lambda r, n, ns, i, D=Dv: D)
+        r["D_m2_s"] = Dv
+        uniform_scan.append(r)
+    asym_scan = []
+    for Do in asym_vals:
+        r = run_case(f"asym_Dout_{Do}", make_asym(Do, 0.0175), nonlinear=True)
+        r["D_out_m2_s"] = Do
+        r["D_in_m2_s"] = 0.0175
+        asym_scan.append(r)
 
     rmse_static_all = math.sqrt(sum((interp_linear(c1, v1, r) - v) ** 2 for r, v in target_pts) / len(target_pts)) / 1.0e19
     rmse_static_out = math.sqrt(sum((interp_linear(c1, v1, r) - v) ** 2 for r, v in outer_pts) / len(outer_pts)) / 1.0e19
@@ -593,6 +611,8 @@ def run_mast_validation(data_dir):
             run_case("symmetric_1.5_Valovic2013", lambda r, n, ns, i: 1.5),
             run_case("asymmetric_TEM_2.0_Garzotti2014", D_asym_tem, nonlinear=True),
         ],
+        "uniform_D_scan": uniform_scan,
+        "asymmetric_D_out_scan": asym_scan,
     }
 
 
